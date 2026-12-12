@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebNovel Studio — 오픈소스 웹소설 집필 스튜디오</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 52px 1fr;
+    }
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand { font-weight: 700; font-size: 15px; color: var(--accent); }
+    .toolbar { display: flex; gap: 8px; align-items: center; }
+    select, input, textarea, button {
+      font: inherit;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button:hover { opacity: 0.9; }
+    main {
+      display: grid;
+      grid-template-columns: 240px 1fr 320px;
+      overflow: hidden;
+    }
+    aside, section {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    aside:last-child { border-right: none; border-left: 1px solid var(--border); }
+    .pane-head {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .list { flex: 1; overflow-y: auto; padding: 8px; }
+    .item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 4px;
+      font-size: 13px;
+    }
+    .item:hover { background: var(--bg); }
+    .item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .editor-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 16px 24px;
+      gap: 10px;
+      overflow: hidden;
+    }
+    #epTitle {
+      font-size: 20px;
+      font-weight: 700;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      padding: 6px 0;
+      outline: none;
+    }
+    #epContent {
+      flex: 1;
+      border: none;
+      resize: none;
+      outline: none;
+      font-size: 15px;
+      line-height: 1.85;
+    }
+    .stats-bar {
+      padding: 8px 24px;
+      border-top: 1px solid var(--border);
+      background: #fafafa;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .tabs { display: flex; border-bottom: 1px solid var(--border); }
+    .tab {
+      flex: 1;
+      text-align: center;
+      padding: 10px;
+      font-size: 13px;
+      cursor: pointer;
+      border: none;
+      border-radius: 0;
+      background: #fafafa;
+    }
+    .tab.active { background: #fff; font-weight: 600; color: var(--accent); border-bottom: 2px solid var(--accent); }
+    .side-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12.5px;
+      background: #fcfcfd;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .field input, .field select, .field textarea { padding: 6px 8px; }
+    #aiOutput {
+      white-space: pre-wrap;
+      background: var(--bg);
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      line-height: 1.6;
+      min-height: 80px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">WebNovel Studio</div>
+    <div class="toolbar">
+      <select id="projectSelect"></select>
+      <button onclick="createNewProject()">+ 새 작품</button>
+      <button onclick="exportFile('txt')">TXT</button>
+      <button onclick="exportFile('md')">MD</button>
+      <button onclick="exportFile('epub')">EPUB</button>
+      <button onclick="exportFile('json')">JSON 백업</button>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <div class="pane-head">
+        <span>회차 목록</span>
+        <button onclick="createNewEpisode()">+ 회차</button>
+      </div>
+      <div class="list" id="episodeList"></div>
+    </aside>
+
+    <section>
+      <div class="editor-wrap">
+        <input id="epTitle" placeholder="회차 제목을 입력하세요" />
+        <textarea id="epContent" placeholder="여기에 웹소설 원고를 작성하세요..."></textarea>
+      </div>
+      <div class="stats-bar">
+        <span id="statCounts">공백 포함 0자 · 공백 제외 0자 · 목표 0%</span>
+        <span id="statMeta">대사 비율 0% · 저장됨</span>
+      </div>
+    </section>
+
+    <aside>
+      <div class="tabs">
+        <button class="tab active" id="tabLore" onclick="switchTab('lore')">설정집</button>
+        <button class="tab" id="tabAI" onclick="switchTab('ai')">AI 집필 보조</button>
+      </div>
+      <div class="side-body" id="lorePane">
+        <div class="field">
+          <label>분류 / 이름</label>
+          <div style="display:flex; gap:6px;">
+            <select id="loreCategory">
+              <option value="인물">인물</option>
+              <option value="세계관">세계관</option>
+              <option value="사건">사건</option>
+              <option value="아이템">아이템</option>
+            </select>
+            <input id="loreName" placeholder="예: 주인공 강현" style="flex:1;" />
+          </div>
+        </div>
+        <div class="field">
+          <textarea id="loreDesc" rows="3" placeholder="성격, 말투, 핵심 설정을 적어 두면 AI 프롬프트에 자동 반영됩니다."></textarea>
+        </div>
+        <button class="primary" onclick="addLore()">설정 추가</button>
+        <div id="loreList"></div>
+      </div>
+
+      <div class="side-body" id="aiPane" style="display:none;">
+        <div class="field">
+          <label>AI 제공자 (BYOK / 로컬 Ollama)</label>
+          <select id="aiProvider" onchange="saveAISettings()">
+            <option value="ollama">Ollama (로컬 무료)</option>
+            <option value="openai">OpenAI / 호환 API</option>
+            <option value="gemini">Google Gemini API</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>모델명</label>
+          <input id="aiModel" placeholder="예: qwen2.5:7b / gpt-4o-mini / gemini-2.5-flash" onchange="saveAISettings()" />
+        </div>
+        <div class="field">
+          <label>API 키 (로컬 브라우저에만 저장, Ollama는 비워 둠)</label>
+          <input id="aiKey" type="password" placeholder="sk-... 또는 AIza..." onchange="saveAISettings()" />
+        </div>
+        <div class="field">
+          <label>작업 모드</label>
+          <select id="aiMode">
+            <option value="continue">장면 이어쓰기</option>
+            <option value="polish">대사·문체 윤문</option>
+            <option value="outline">다음 회차 플롯·절단신공 설계</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>추가 지시사항</label>
+          <textarea id="aiInstruction" rows="2" placeholder="예: 긴장감을 높이고 마지막에 반전을 넣어줘"></textarea>
+        </div>
+        <button class="primary" onclick="runAI()">AI 생성 요청</button>
+        <div id="aiOutput">AI 응답이 여기에 표시됩니다.</div>
+        <button onclick="appendAIOutput()">본문 끝에 붙여넣기</button>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let projects = [];
+    let currentProjectId = null;
+    let episodes = [];
+    let currentEpisodeId = null;
+    let saveTimer = null;
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+
+    async function init() {
+      loadAISettings();
+      projects = await api("/api/projects");
+      if (projects.length === 0) {
+        const created = await api("/api/projects", {
+          method: "POST",
+          body: JSON.stringify({ title: "새 웹소설 프로젝트", genre: "현대판타지" }),
+        });
+        projects = [created];
+      }
+      renderProjectSelect();
+      await selectProject(projects[0].id);
+    }
+
+    function renderProjectSelect() {
+      const sel = document.getElementById("projectSelect");
+      sel.replaceChildren();
+      for (const project of projects) {
+        const option = document.createElement("option");
+        option.value = String(project.id);
+        option.textContent = `${project.title} (${project.genre})`;
+        sel.append(option);
+      }
+      sel.onchange = () => selectProject(Number(sel.value));
+    }
+
+    async function selectProject(id) {
+      currentProjectId = id;
+      document.getElementById("projectSelect").value = String(id);
+      episodes = await api(`/api/projects/${id}/episodes`);
+      renderEpisodes();
+      await loadLore();
+      if (episodes.length > 0) selectEpisode(episodes[0].id);
+    }
+
+    function renderEpisodes() {
+      const list = document.getElementById("episodeList");
+      list.replaceChildren();
+      for (const episode of episodes) {
+        const item = document.createElement("div");
+        item.className = `item ${episode.id === currentEpisodeId ? "active" : ""}`;
+        item.textContent = `${episode.number}화. ${episode.title}`;
+        item.addEventListener("click", () => selectEpisode(episode.id));
+        list.append(item);
+      }
+    }
+
+    function selectEpisode(id) {
+      currentEpisodeId = id;
+      const ep = episodes.find(e => e.id === id);
+      if (!ep) return;
+      document.getElementById("epTitle").value = ep.title;
+      document.getElementById("epContent").value = ep.content;
+      renderEpisodes();
+      updateStats();
+    }
+
+    async function createNewProject() {
+      const title = prompt("새 작품 제목을 입력하세요:");
+      if (!title) return;
+      const genre = prompt("장르를 입력하세요 (예: 헌터물, 로판, 무협):", "판타지") || "판타지";
+      const created = await api("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({ title, genre }),
+      });
+      projects.unshift(created);
+      renderProjectSelect();
+      await selectProject(created.id);
+    }
+
+    async function createNewEpisode() {
+      if (!currentProjectId) return;
+      const title = prompt("새 회차 제목을 입력하세요:", `${episodes.length + 1}화`);
+      if (!title) return;
+      const ep = await api(`/api/projects/${currentProjectId}/episodes`, {
+        method: "POST",
+        body: JSON.stringify({ title }),
+      });
+      episodes.push(ep);
+      selectEpisode(ep.id);
+    }
+
+    function scheduleSave() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        if (!currentEpisodeId) return;
+        const title = document.getElementById("epTitle").value || "제목 없음";
+        const content = document.getElementById("epContent").value;
+        const updated = await api(`/api/episodes/${currentEpisodeId}`, {
+          method: "PUT",
+          body: JSON.stringify({ title, content }),
+        });
+        const idx = episodes.findIndex(e => e.id === currentEpisodeId);
+        if (idx >= 0) episodes[idx] = updated;
+        renderEpisodes();
+        updateStats();
+      }, 400);
+    }
+
+    async function updateStats() {
+      const text = document.getElementById("epContent").value;
+      const proj = projects.find(p => p.id === currentProjectId);
+      const target = proj ? proj.target_chars : 5500;
+      const stat = await api("/api/analyze", {
+        method: "POST",
+        body: JSON.stringify({ text, target_chars: target }),
+      });
+      document.getElementById("statCounts").textContent =
+        `공백 포함 ${stat.chars_with_spaces.toLocaleString()}자 · 공백 제외 ${stat.chars_without_spaces.toLocaleString()}자 · 목표(${target}자) ${stat.target_progress}%`;
+      document.getElementById("statMeta").textContent =
+        `문단 ${stat.paragraphs}개 · 대사 비율 ${stat.dialogue_ratio}% · 자동 저장됨`;
+    }
+
+    async function loadLore() {
+      const items = await api(`/api/projects/${currentProjectId}/lore`);
+      const list = document.getElementById("loreList");
+      list.replaceChildren();
+      for (const lore of items) {
+        const card = document.createElement("div");
+        card.className = "card";
+
+        const heading = document.createElement("strong");
+        heading.textContent = `[${lore.category}] ${lore.name}`;
+        card.append(heading);
+
+        const description = document.createElement("div");
+        description.style.marginTop = "4px";
+        description.style.color = "#475569";
+        description.textContent = lore.description;
+        card.append(description);
+
+        list.append(card);
+      }
+    }
+
+    async function addLore() {
+      const name = document.getElementById("loreName").value.trim();
+      if (!name) return;
+      await api(`/api/projects/${currentProjectId}/lore`, {
+        method: "POST",
+        body: JSON.stringify({
+          category: document.getElementById("loreCategory").value,
+          name,
+          description: document.getElementById("loreDesc").value.trim(),
+        }),
+      });
+      document.getElementById("loreName").value = "";
+      document.getElementById("loreDesc").value = "";
+      await loadLore();
+    }
+
+    function switchTab(tab) {
+      document.getElementById("tabLore").classList.toggle("active", tab === "lore");
+      document.getElementById("tabAI").classList.toggle("active", tab === "ai");
+      document.getElementById("lorePane").style.display = tab === "lore" ? "flex" : "none";
+      document.getElementById("aiPane").style.display = tab === "ai" ? "flex" : "none";
+    }
+
+    function saveAISettings() {
+      localStorage.setItem("wn_ai_provider", document.getElementById("aiProvider").value);
+      localStorage.setItem("wn_ai_model", document.getElementById("aiModel").value);
+      localStorage.setItem("wn_ai_key", document.getElementById("aiKey").value);
+    }
+
+    function loadAISettings() {
+      document.getElementById("aiProvider").value = localStorage.getItem("wn_ai_provider") || "ollama";
+      document.getElementById("aiModel").value = localStorage.getItem("wn_ai_model") || "";
+      document.getElementById("aiKey").value = localStorage.getItem("wn_ai_key") || "";
+    }
+
+    async function runAI() {
+      const out = document.getElementById("aiOutput");
+      out.textContent = "생성 중...";
+      try {
+        const res = await api("/api/ai/assist", {
+          method: "POST",
+          body: JSON.stringify({
+            project_id: currentProjectId,
+            mode: document.getElementById("aiMode").value,
+            content: document.getElementById("epContent").value,
+            instruction: document.getElementById("aiInstruction").value,
+            provider: document.getElementById("aiProvider").value,
+            model: document.getElementById("aiModel").value || null,
+            api_key: document.getElementById("aiKey").value || null,
+          }),
+        });
+        out.textContent = res.output;
+      } catch (e) {
+        out.textContent = `오류: ${e.message}`;
+      }
+    }
+
+    function appendAIOutput() {
+      const text = document.getElementById("aiOutput").textContent;
+      if (!text || text === "생성 중...") return;
+      const area = document.getElementById("epContent");
+      area.value = (area.value ? area.value + "\n\n" : "") + text;
+      scheduleSave();
+    }
+
+    function exportFile(fmt) {
+      if (!currentProjectId) return;
+      window.open(`/api/projects/${currentProjectId}/export?fmt=${fmt}`, "_blank");
+    }
+
+    document.getElementById("epTitle").addEventListener("input", scheduleSave);
+    document.getElementById("epContent").addEventListener("input", scheduleSave);
+    init();
+  </script>
+</body>
+</html>

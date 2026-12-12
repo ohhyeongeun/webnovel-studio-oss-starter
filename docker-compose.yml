@@ -1,0 +1,16 @@
+services:
+  webnovel-studio:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./prompts:/app/prompts
+    environment:
+      - WEBNOVEL_HOST=0.0.0.0
+      - WEBNOVEL_PORT=8000
+      - WEBNOVEL_DB_PATH=/app/data/webnovel.db
+      - WEBNOVEL_AUTH_USERNAME=${WEBNOVEL_AUTH_USERNAME:-admin}
+      - WEBNOVEL_AUTH_PASSWORD=${WEBNOVEL_AUTH_PASSWORD:-}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+    restart: unless-stopped
