@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webnovel-studio"
-version = "0.1.0"
+version = "0.2.0"
 description = "한국 웹소설 집필을 위한 오픈소스 AI 보조 스튜디오 (Local-First + BYOK/Ollama)"
 readme = "README.md"
 license = { file = "LICENSE" }

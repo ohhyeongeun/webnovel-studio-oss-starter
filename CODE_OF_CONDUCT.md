@@ -10,4 +10,4 @@ WebNovel Studio 커뮤니티는 모든 참여자가 안전하고 존중받는 �
 
 ## 위반 신고
 
-행동 강령 위반 사례는 프로젝트 메인테이너(`[security-or-contact@example.com]`)에게 비공개로 제보해 주세요.
+행동 강령 위반 사례는 저장소의 Security 탭에서 "Report a vulnerability"(비공개 제보)로 메인테이너에게 알려 주세요.

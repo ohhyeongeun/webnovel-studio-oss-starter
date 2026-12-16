@@ -2,6 +2,25 @@
 
 이 프로젝트는 [Semantic Versioning](https://semver.org/)을 따릅니다.
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- 작품 정보 수정(`PUT /api/projects/{id}`), 설정 항목 수정(`PUT /api/lore/{id}`), 회차 단건 조회 API
+- 작품 안 회차 본문 검색(`GET /api/projects/{id}/search?q=`)
+- `.json` 백업을 새 작품으로 불러오는 `POST /api/import`와 웹 UI의 "백업 불러오기" 버튼
+- 보안·기능 테스트 12개 추가 (총 19개)
+
+### Fixed
+- 회차를 빠르게 바꿀 때 자동 저장이 다른 회차에 덮어쓰이던 문제
+- SQLite 연결이 요청마다 닫히지 않던 문제
+- 작품 제목에 한글·특수문자가 있을 때 내보내기 파일 이름이 깨지던 문제
+- 프롬프트 템플릿에 모르는 `{변수}`가 있으면 AI 요청이 500 오류로 끝나던 문제
+
+### Security
+- Host 헤더 검사로 DNS 리바인딩 차단(`WEBNOVEL_ALLOWED_HOSTS`)
+- Gemini API 키를 URL 대신 헤더로 전송, 오류 메시지의 키·토큰 가림
+- 환경 변수로 넣는 AI 엔드포인트 주소를 `http`/`https`로 제한, 모델 이름·API 키 등 입력 길이 제한 추가
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

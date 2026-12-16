@@ -154,6 +154,8 @@
     <div class="toolbar">
       <select id="projectSelect"></select>
       <button onclick="createNewProject()">+ 새 작품</button>
+      <button onclick="document.getElementById('importFile').click()" title="JSON 백업 파일로 작품 복원">백업 불러오기</button>
+      <input type="file" id="importFile" accept="application/json,.json" style="display:none" onchange="importBackup(this)" />
       <button onclick="exportFile('txt')">TXT</button>
       <button onclick="exportFile('md')">MD</button>
       <button onclick="exportFile('epub')">EPUB</button>
@@ -248,13 +250,26 @@
     let episodes = [];
     let currentEpisodeId = null;
     let saveTimer = null;
+    let pendingSave = null;
+
+    // 사용자 입력을 HTML에 넣기 전에 꼭 거치는 함수 (XSS 방지)
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[ch]);
+    }
 
     async function api(path, opts = {}) {
       const res = await fetch(path, {
         headers: { "Content-Type": "application/json" },
         ...opts,
       });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        const text = await res.text();
+        let message = text;
+        try { message = JSON.parse(text).detail || text; } catch (_) {}
+        throw new Error(typeof message === "string" ? message : JSON.stringify(message));
+      }
       return res.json();
     }
 
@@ -285,12 +300,14 @@
     }
 
     async function selectProject(id) {
+      await flushSave();
+      currentEpisodeId = null;
       currentProjectId = id;
       document.getElementById("projectSelect").value = String(id);
       episodes = await api(`/api/projects/${id}/episodes`);
       renderEpisodes();
       await loadLore();
-      if (episodes.length > 0) selectEpisode(episodes[0].id);
+      if (episodes.length > 0) await selectEpisode(episodes[0].id);
     }
 
     function renderEpisodes() {
@@ -305,7 +322,8 @@
       }
     }
 
-    function selectEpisode(id) {
+    async function selectEpisode(id) {
+      await flushSave();
       currentEpisodeId = id;
       const ep = episodes.find(e => e.id === id);
       if (!ep) return;
@@ -337,25 +355,47 @@
         body: JSON.stringify({ title }),
       });
       episodes.push(ep);
-      selectEpisode(ep.id);
+      await selectEpisode(ep.id);
     }
 
+    // 입력할 때의 회차 ID와 내용을 그 자리에서 붙잡아 두므로,
+    // 저장 전에 다른 회차로 넘어가도 내용이 엉뚱한 회차에 저장되지 않습니다.
     function scheduleSave() {
+      if (!currentEpisodeId) return;
+      pendingSave = {
+        id: currentEpisodeId,
+        title: document.getElementById("epTitle").value || "제목 없음",
+        content: document.getElementById("epContent").value,
+      };
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(async () => {
-        if (!currentEpisodeId) return;
-        const title = document.getElementById("epTitle").value || "제목 없음";
-        const content = document.getElementById("epContent").value;
-        const updated = await api(`/api/episodes/${currentEpisodeId}`, {
+      saveTimer = setTimeout(flushSave, 400);
+    }
+
+    async function flushSave() {
+      clearTimeout(saveTimer);
+      const job = pendingSave;
+      pendingSave = null;
+      if (!job) return;
+      try {
+        const updated = await api(`/api/episodes/${job.id}`, {
           method: "PUT",
-          body: JSON.stringify({ title, content }),
+          body: JSON.stringify({ title: job.title, content: job.content }),
         });
-        const idx = episodes.findIndex(e => e.id === currentEpisodeId);
+        const idx = episodes.findIndex(e => e.id === job.id);
         if (idx >= 0) episodes[idx] = updated;
         renderEpisodes();
-        updateStats();
-      }, 400);
+        if (job.id === currentEpisodeId) updateStats();
+      } catch (err) {
+        document.getElementById("statMeta").textContent = `저장 실패: ${err.message}`;
+      }
     }
+
+    window.addEventListener("beforeunload", (event) => {
+      if (pendingSave) {
+        flushSave();
+        event.preventDefault();
+      }
+    });
 
     async function updateStats() {
       const text = document.getElementById("epContent").value;
@@ -456,6 +496,22 @@
       const area = document.getElementById("epContent");
       area.value = (area.value ? area.value + "\n\n" : "") + text;
       scheduleSave();
+    }
+
+    async function importBackup(input) {
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      try {
+        const payload = JSON.parse(await file.text());
+        const created = await api("/api/import", { method: "POST", body: JSON.stringify(payload) });
+        projects.unshift(created);
+        renderProjectSelect();
+        await selectProject(created.id);
+        alert(`"${created.title}" 작품을 새로 복원했습니다.`);
+      } catch (err) {
+        alert(`백업을 불러오지 못했습니다: ${err.message}`);
+      }
     }
 
     function exportFile(fmt) {

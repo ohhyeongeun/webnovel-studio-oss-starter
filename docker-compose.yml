@@ -2,6 +2,7 @@ services:
   webnovel-studio:
     build: .
     ports:
+      # 내 컴퓨터에서만 열리도록 127.0.0.1에만 묶습니다.
       - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
@@ -9,6 +10,7 @@ services:
     environment:
       - WEBNOVEL_HOST=0.0.0.0
       - WEBNOVEL_PORT=8000
+      - WEBNOVEL_ALLOWED_HOSTS=127.0.0.1,localhost
       - WEBNOVEL_DB_PATH=/app/data/webnovel.db
       - WEBNOVEL_AUTH_USERNAME=${WEBNOVEL_AUTH_USERNAME:-admin}
       - WEBNOVEL_AUTH_PASSWORD=${WEBNOVEL_AUTH_PASSWORD:-}

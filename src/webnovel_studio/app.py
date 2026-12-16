@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import secrets
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
 from .db import NovelDB
@@ -20,7 +22,7 @@ from .exporter import (
     export_project_markdown,
     format_korean_webnovel_txt,
 )
-from .llm import generate_text, render_prompt
+from .llm import LLMError, generate_text, render_prompt
 from .text_utils import analyze_manuscript
 
 http_basic = HTTPBasic(realm="WebNovel Studio")
@@ -33,17 +35,24 @@ class ProjectCreate(BaseModel):
     target_chars: int = Field(default=5500, ge=500, le=30000)
 
 
+class ProjectUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    genre: str | None = Field(default=None, max_length=50)
+    synopsis: str | None = Field(default=None, max_length=5000)
+    target_chars: int | None = Field(default=None, ge=500, le=30000)
+
+
 class EpisodeCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=150)
     number: int | None = Field(default=None, ge=1)
     summary: str = Field(default="", max_length=2000)
-    content: str = Field(default="")
+    content: str = Field(default="", max_length=200_000)
 
 
 class EpisodeUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=150)
-    summary: str | None = None
-    content: str | None = None
+    summary: str | None = Field(default=None, max_length=2000)
+    content: str | None = Field(default=None, max_length=200_000)
     status: Literal["draft", "revised", "published"] | None = None
 
 
@@ -54,8 +63,15 @@ class LoreCreate(BaseModel):
     tags: str = Field(default="", max_length=200)
 
 
+class LoreUpdate(BaseModel):
+    category: str | None = Field(default=None, max_length=30)
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=4000)
+    tags: str | None = Field(default=None, max_length=200)
+
+
 class AnalyzeRequest(BaseModel):
-    text: str
+    text: str = Field(..., max_length=200_000)
     target_chars: int = Field(default=5500, ge=500, le=30000)
 
 
@@ -64,11 +80,26 @@ class AIAssistRequest(BaseModel):
 
     project_id: int
     mode: Literal["continue", "polish", "outline"] = "continue"
-    content: str = ""
-    instruction: str = ""
+    content: str = Field(default="", max_length=200_000)
+    instruction: str = Field(default="", max_length=2000)
     provider: Literal["ollama", "openai", "gemini"] = "ollama"
-    model: str | None = None
-    api_key: str | None = None
+    model: str | None = Field(default=None, max_length=100)
+    api_key: str | None = Field(default=None, max_length=500)
+
+
+def _allowed_hosts() -> list[str]:
+    """Hosts the server answers to. Blocks DNS-rebinding attacks on the local server."""
+    raw = os.getenv("WEBNOVEL_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver")
+    return [h.strip() for h in raw.split(",") if h.strip()]
+
+
+def _attachment(filename_stem: str, ext: str) -> dict[str, str]:
+    """Content-Disposition with an ASCII fallback and the Korean title (RFC 5987)."""
+    safe_stem = "".join(c for c in filename_stem if c not in '\\/:*?"<>|\r\n').strip() or "project"
+    utf8_name = quote(f"{safe_stem[:80]}.{ext}")
+    return {
+        "Content-Disposition": f'attachment; filename="project.{ext}"; filename*=UTF-8\'\'{utf8_name}'
+    }
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
@@ -110,6 +141,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     )
     app.state.auth_username = auth_username
     app.state.generated_auth_password = auth_password if generated_auth_password else None
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
+
+    def _project_or_404(project_id: int) -> dict[str, Any]:
+        project = db.get_project(project_id)
+        if not project:
+            raise HTTPException(status_code=404, detail="작품을 찾을 수 없습니다.")
+        return project
 
     @app.get("/", response_class=HTMLResponse)
     def serve_ui() -> str:
@@ -129,6 +167,24 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         project = db.create_project(body.title, body.genre, body.synopsis, body.target_chars)
         db.create_episode(project["id"], title="프롤로그", number=1)
         return project
+
+    @app.get("/api/projects/{project_id}")
+    def get_project(project_id: int) -> dict:
+        return _project_or_404(project_id)
+
+    @app.put("/api/projects/{project_id}")
+    def update_project(project_id: int, body: ProjectUpdate) -> dict:
+        updated = db.update_project(project_id, **body.model_dump())
+        if not updated:
+            raise HTTPException(status_code=404, detail="작품을 찾을 수 없습니다.")
+        return updated
+
+    @app.post("/api/import", status_code=201)
+    def import_backup(payload: dict[str, Any]) -> dict:
+        try:
+            return db.import_project(payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/projects/{project_id}")
     def delete_project(project_id: int) -> dict[str, bool]:
@@ -154,6 +210,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             summary=body.summary,
             content=body.content,
         )
+
+    @app.get("/api/projects/{project_id}/search")
+    def search_episodes(project_id: int, q: str = Query(..., min_length=1, max_length=100)) -> list[dict]:
+        _project_or_404(project_id)
+        return db.search_episodes(project_id, q)
+
+    @app.get("/api/episodes/{episode_id}")
+    def get_episode(episode_id: int) -> dict:
+        episode = db.get_episode(episode_id)
+        if not episode:
+            raise HTTPException(status_code=404, detail="회차를 찾을 수 없습니다.")
+        return episode
 
     @app.put("/api/episodes/{episode_id}")
     def update_episode(episode_id: int, body: EpisodeUpdate) -> dict:
@@ -187,6 +255,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="작품을 찾을 수 없습니다.")
         return db.create_lore(project_id, body.category, body.name, body.description, body.tags)
 
+    @app.put("/api/lore/{lore_id}")
+    def update_lore(lore_id: int, body: LoreUpdate) -> dict:
+        updated = db.update_lore(lore_id, **body.model_dump())
+        if not updated:
+            raise HTTPException(status_code=404, detail="설정 항목을 찾을 수 없습니다.")
+        return updated
+
     @app.delete("/api/lore/{lore_id}")
     def delete_lore(lore_id: int) -> dict[str, bool]:
         if not db.delete_lore(lore_id):
@@ -202,6 +277,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def export_project(
         project_id: int,
         fmt: Literal["txt", "md", "json", "epub"] = Query(default="txt"),
+        author: str = Query(default="WebNovel Studio Author", max_length=60),
     ) -> Response:
         project = db.get_project(project_id)
         if not project:
@@ -210,11 +286,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         lore = db.list_lore(project_id)
 
         if fmt == "epub":
-            epub_bytes = export_project_epub(project, episodes)
+            epub_bytes = export_project_epub(project, episodes, author=author)
             return Response(
                 content=epub_bytes,
                 media_type="application/epub+zip",
-                headers={"Content-Disposition": f'attachment; filename="project_{project_id}.epub"'},
+                headers=_attachment(project["title"], "epub"),
             )
 
         if fmt == "txt":
@@ -230,7 +306,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return PlainTextResponse(
             content=body,
             media_type=media,
-            headers={"Content-Disposition": f'attachment; filename="project_{project_id}.{fmt}"'},
+            headers=_attachment(project["title"], fmt),
         )
 
     # --- AI Assist ---
@@ -249,7 +325,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 api_key=body.api_key,
             )
             return {"output": result}
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"AI 호출 실패: {exc}") from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=502, detail=f"AI 호출 실패: {exc}") from None
 
     return app
