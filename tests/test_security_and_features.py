@@ -43,7 +43,8 @@ def test_project_update_and_search(client: TestClient) -> None:
     hits = client.get(f"/api/projects/{proj['id']}/search", params={"q": "깃발"}).json()
     assert [h["id"] for h in hits] == [ep["id"]]
     # LIKE 와일드카드는 글자 그대로 찾습니다.
-    assert client.get(f"/api/projects/{proj['id']}/search", params={"q": "%"}).json()[0]["id"] == ep["id"]
+    pct_hits = client.get(f"/api/projects/{proj['id']}/search", params={"q": "%"}).json()
+    assert pct_hits[0]["id"] == ep["id"]
     assert client.get(f"/api/projects/{proj['id']}/search", params={"q": "_없음_"}).json() == []
 
 
@@ -84,10 +85,145 @@ def test_export_filename_uses_title(client: TestClient) -> None:
 
 
 def test_redact_secrets() -> None:
-    text = "GET https://x/v1?key=AIzaSECRET&alt=json Authorization: Bearer sk-abc123"
+    text = (
+        "GET https://x/v1?key=AIzaSECRET&alt=json "
+        "Authorization: Bearer sk-abc123 "
+        "raw1=sk-proj-live987654 raw2=AIzaSyDummyKey12345 "
+        "x-goog-api-key: raw-google-header-key"
+    )
     out = llm.redact_secrets(text)
     assert "AIzaSECRET" not in out
     assert "sk-abc123" not in out
+    assert "sk-proj-live987654" not in out
+    assert "AIzaSyDummyKey12345" not in out
+    assert "raw-google-header-key" not in out
+    assert "x-goog-api-key: ***" in out
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"schema_version": "1.0", "project": "not-a-dict"},
+        {"schema_version": "1.0", "project": ["list"]},
+        {"schema_version": "1.0", "project": {"title": "작품"}, "episodes": "not-a-list"},
+        {"schema_version": "1.0", "project": {"title": "작품"}, "episodes": ["not-a-dict"]},
+        {"schema_version": "1.0", "project": {"title": "작품"}, "lore_entries": "not-a-list"},
+        {"schema_version": "1.0", "project": {"title": "작품"}, "lore_entries": [123]},
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "1화", "number": "0"}],
+        },
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "1화", "number": 0}],
+        },
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "1화", "number": "²"}],
+        },
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "1화", "number": True}],
+        },
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "1화", "content": "가" * 200_001}],
+        },
+        {
+            "schema_version": "1.0",
+            "project": {"title": "작품"},
+            "episodes": [{"title": "정상 1화", "number": 1}, {"title": "불량 2화", "number": "²"}],
+        },
+    ],
+)
+def test_import_rejects_malformed_payloads_atomically(
+    client: TestClient, payload: dict[str, object]
+) -> None:
+    before = client.get("/api/projects").json()
+    res = client.post("/api/import", json=payload)
+    assert res.status_code in (400, 422)
+    after = client.get("/api/projects").json()
+    assert len(after) == len(before)
+
+
+def test_import_rejects_non_object_body_and_excessive_counts(client: TestClient) -> None:
+    assert client.post("/api/import", json=[]).status_code == 422
+    too_many_episodes = {
+        "schema_version": "1.0",
+        "project": {"title": "초과 테스트"},
+        "episodes": [{"title": f"{i}화"} for i in range(2001)],
+    }
+    assert client.post("/api/import", json=too_many_episodes).status_code == 400
+    too_many_lore = {
+        "schema_version": "1.0",
+        "project": {"title": "초과 설정"},
+        "lore_entries": [{"name": f"인물 {i}"} for i in range(2001)],
+    }
+    assert client.post("/api/import", json=too_many_lore).status_code == 400
+    assert client.get("/api/projects").json() == []
+
+
+@pytest.mark.parametrize(
+    ("provider", "body"),
+    [
+        ("ollama", None),
+        ("ollama", []),
+        ("ollama", {"message": None}),
+        ("ollama", {"message": {"content": None}}),
+        ("openai", None),
+        ("openai", {"choices": None}),
+        ("openai", {"choices": []}),
+        ("openai", {"choices": [None]}),
+        ("openai", {"choices": [{"message": None}]}),
+        ("openai", {"choices": [{"message": {"content": None}}]}),
+        ("gemini", None),
+        ("gemini", {"candidates": None}),
+        ("gemini", {"candidates": [None]}),
+        ("gemini", {"candidates": [{"content": None}]}),
+        ("gemini", {"candidates": [{"content": {"parts": None}}]}),
+        ("gemini", {"candidates": [{"content": {"parts": [None]}}]}),
+        ("gemini", {"candidates": [{"content": {"parts": [{"text": None}]}}]}),
+    ],
+)
+def test_llm_malformed_and_null_responses_raise_llm_error_and_502(
+    client: TestClient, monkeypatch, provider: str, body: object
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        llm.httpx,
+        "AsyncClient",
+        lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(handler)}),
+    )
+
+    with pytest.raises(llm.LLMError):
+        asyncio.run(llm.generate_text("prompt", provider=provider, api_key="sk-testkey1234"))
+
+    proj = client.post("/api/projects", json={"title": "AI 오류 테스트"}).json()
+    res = client.post(
+        "/api/ai/assist",
+        json={
+            "project_id": proj["id"],
+            "provider": provider,
+            "api_key": "sk-testkey1234",
+        },
+    )
+    assert res.status_code == 502
+    assert "sk-testkey1234" not in res.text
+
+
+def test_bundled_prompts_used_when_cwd_has_no_prompts_dir(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    out = llm.render_prompt("continue", {"title": "패키지 작품", "genre": "판타지"}, [], "본문")
+    assert "한국 상업 웹소설 전문 집필 보조 작가" in out
+    assert "패키지 작품" in out
 
 
 def test_base_url_must_be_http() -> None:
@@ -112,7 +248,9 @@ def test_gemini_key_goes_in_header_not_url(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["key"] = request.headers.get("x-goog-api-key")
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "결과"}]}}]})
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": "결과"}]}}]}
+        )
 
     real_client = httpx.AsyncClient
 

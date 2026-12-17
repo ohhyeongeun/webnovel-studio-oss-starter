@@ -169,7 +169,8 @@ p { margin: 0 0 0.9em 0; text-indent: 0; }
 
     nav_xhtml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ko" lang="ko">
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ko" lang="ko">
 <head>
   <meta charset="UTF-8"/>
   <title>목차</title>
@@ -187,7 +188,8 @@ p { margin: 0 0 0.9em 0; text-indent: 0; }
 """
 
     content_opf = f"""<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="ko">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0"
+         unique-identifier="pub-id" xml:lang="ko">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="pub-id">{book_id}</dc:identifier>
     <dc:title>{esc_title}</dc:title>
