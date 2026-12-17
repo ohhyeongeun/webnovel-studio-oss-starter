@@ -32,6 +32,8 @@ docker compose up -d
 ```
 Docker는 기본적으로 로컬 컴퓨터에서만 접근할 수 있습니다. 처음 실행 시 `docker compose logs webnovel-studio`에서 `admin` 계정의 임시 비밀번호를 확인하세요. 안정적으로 사용할 비밀번호는 `.env`에 `WEBNOVEL_AUTH_PASSWORD`로 설정할 수 있습니다.
 
+데이터는 `./data` 폴더에 저장됩니다. 컨테이너는 시작할 때 이 폴더의 소유권을 앱 사용자(`appuser`, uid 1000)로 맞춘 뒤 그 사용자로 실행되므로, 폴더가 없거나 root 소유여도 그대로 시작할 수 있습니다.
+
 작품 데이터 보호를 위해 모든 페이지와 API에 HTTP Basic 인증이 적용됩니다. 기본 인증은 HTTP 연결에서 암호화되지 않으므로, 로컬 네트워크를 벗어나 서비스할 때는 HTTPS 프록시 뒤에서 사용하세요.
 
 Compose 설정은 `127.0.0.1:8000`에만 포트를 엽니다. 같은 와이파이의 다른 기기에서 쓰려면 포트 설정과 `WEBNOVEL_ALLOWED_HOSTS`에 그 주소를 직접 추가하세요.

@@ -299,6 +299,7 @@
     let currentEpisodeId = null;
     let saveTimer = null;
     let searchTimer = null;
+    let searchRequestSeq = 0;
     let pendingSave = null;
     let lastAIOutput = "";
 
@@ -351,6 +352,8 @@
     }
 
     async function selectProject(id) {
+      // 진행 중인 검색 응답이 새 작품의 회차 목록을 덮어쓰지 않도록 무효화합니다.
+      searchRequestSeq++;
       await flushSave();
       clearTimeout(searchTimer);
       document.getElementById("episodeSearch").value = "";
@@ -406,13 +409,23 @@
     }
 
     function scheduleEpisodeSearch() {
+      // 입력이 바뀌는 순간 진행 중인 검색 응답을 무효화합니다.
+      searchRequestSeq++;
       clearTimeout(searchTimer);
       searchTimer = setTimeout(runEpisodeSearch, 200);
     }
 
     async function runEpisodeSearch() {
       if (!currentProjectId) return;
+      // 요청 시점의 작품·검색어·순번을 붙잡아 두고, 응답이 도착했을 때
+      // 작품 전환이나 새 검색으로 이미 낡은 응답이면 버립니다.
+      const seq = ++searchRequestSeq;
+      const projectId = currentProjectId;
       const query = document.getElementById("episodeSearch").value.trim();
+      const isCurrent = () =>
+        seq === searchRequestSeq &&
+        projectId === currentProjectId &&
+        query === document.getElementById("episodeSearch").value.trim();
       if (!query) {
         visibleEpisodes = episodes;
         renderEpisodes();
@@ -420,22 +433,37 @@
       }
       try {
         const hits = await api(
-          `/api/projects/${currentProjectId}/search?q=${encodeURIComponent(query)}`
+          `/api/projects/${projectId}/search?q=${encodeURIComponent(query)}`
         );
+        if (!isCurrent()) return;
         visibleEpisodes = hits;
         renderEpisodes(hits);
       } catch (err) {
+        if (!isCurrent()) return;
         document.getElementById("statMeta").textContent = `검색 실패: ${err.message}`;
       }
     }
 
     async function deleteEpisode(episode) {
       if (!confirm(`"${episode.number}화. ${episode.title}" 회차를 삭제할까요?`)) return;
-      if (pendingSave && pendingSave.id === episode.id) {
+      // 삭제가 실패하면 취소했던 자동 저장을 되살려야 하므로 작업을 보관합니다.
+      const canceledSave =
+        pendingSave && pendingSave.id === episode.id ? pendingSave : null;
+      if (canceledSave) {
         clearTimeout(saveTimer);
         pendingSave = null;
       }
-      await api(`/api/episodes/${episode.id}`, { method: "DELETE" });
+      try {
+        await api(`/api/episodes/${episode.id}`, { method: "DELETE" });
+      } catch (err) {
+        if (canceledSave && !pendingSave) {
+          pendingSave = canceledSave;
+          clearTimeout(saveTimer);
+          saveTimer = setTimeout(flushSave, 400);
+        }
+        document.getElementById("statMeta").textContent = `삭제 실패: ${err.message}`;
+        return;
+      }
       episodes = episodes.filter(e => e.id !== episode.id);
       visibleEpisodes = visibleEpisodes.filter(e => e.id !== episode.id);
       if (currentEpisodeId === episode.id) {
@@ -485,6 +513,8 @@
         body: JSON.stringify({ title }),
       });
       episodes.push(ep);
+      searchRequestSeq++;
+      clearTimeout(searchTimer);
       document.getElementById("episodeSearch").value = "";
       visibleEpisodes = episodes;
       await selectEpisode(ep.id);
