@@ -20,7 +20,9 @@ def test_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
     assert client.get("/api/health").json()["status"] == "ok"
     assert client.get("/").status_code == 200
 
-    proj = client.post("/api/projects", json={"title": "별빛 아카데미", "genre": "아카데미물"}).json()
+    proj = client.post(
+        "/api/projects", json={"title": "별빛 아카데미", "genre": "아카데미물"}
+    ).json()
     episodes = client.get(f"/api/projects/{proj['id']}/episodes").json()
     assert len(episodes) == 1
 
@@ -31,7 +33,9 @@ def test_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
     ).json()
     assert updated["title"] == "입학식"
 
-    stat = client.post("/api/analyze", json={"text": updated["content"], "target_chars": 5500}).json()
+    stat = client.post(
+        "/api/analyze", json={"text": updated["content"], "target_chars": 5500}
+    ).json()
     assert stat["paragraphs"] == 2
 
     export_res = client.get(f"/api/projects/{proj['id']}/export?fmt=txt")
@@ -94,7 +98,59 @@ def test_ui_uses_safe_dom_rendering(tmp_path: Path, monkeypatch) -> None:
     response = client.get("/")
     assert response.status_code == 200
     assert "innerHTML" not in response.text
+    assert "escapeHtml" not in response.text
     assert "textContent" in response.text
+    assert "episodeSearch" in response.text
+    assert "lastAIOutput" in response.text
+    assert "keepalive" in response.text
+    assert "deleteEpisode" in response.text
+    assert "deleteLore" in response.text
+
+
+def test_short_auth_password_and_empty_username_rejected(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("WEBNOVEL_AUTH_USERNAME", "admin")
+    monkeypatch.setenv("WEBNOVEL_AUTH_PASSWORD", "too-short")
+    try:
+        create_app(tmp_path / "short-pw.db")
+    except ValueError as exc:
+        assert "16" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError for short WEBNOVEL_AUTH_PASSWORD")
+
+    monkeypatch.setenv("WEBNOVEL_AUTH_USERNAME", "   ")
+    monkeypatch.setenv("WEBNOVEL_AUTH_PASSWORD", "valid-password-16-chars")
+    try:
+        create_app(tmp_path / "empty-user.db")
+    except ValueError as exc:
+        assert "WEBNOVEL_AUTH_USERNAME" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError for blank WEBNOVEL_AUTH_USERNAME")
+
+
+def test_delete_endpoints(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("WEBNOVEL_AUTH_USERNAME", "test-user")
+    monkeypatch.setenv("WEBNOVEL_AUTH_PASSWORD", "test-password-long-enough")
+    client = authenticated_client(
+        create_app(tmp_path / "delete.db"), "test-user", "test-password-long-enough"
+    )
+
+    proj = client.post("/api/projects", json={"title": "삭제 테스트"}).json()
+    ep = client.get(f"/api/projects/{proj['id']}/episodes").json()[0]
+    lore = client.post(
+        f"/api/projects/{proj['id']}/lore", json={"category": "인물", "name": "주인공"}
+    ).json()
+
+    assert client.delete(f"/api/lore/{lore['id']}").json() == {"deleted": True}
+    assert client.delete(f"/api/lore/{lore['id']}").status_code == 404
+    assert client.get(f"/api/projects/{proj['id']}/lore").json() == []
+
+    assert client.delete(f"/api/episodes/{ep['id']}").json() == {"deleted": True}
+    assert client.delete(f"/api/episodes/{ep['id']}").status_code == 404
+    assert client.get(f"/api/projects/{proj['id']}/episodes").json() == []
+
+    assert client.delete(f"/api/projects/{proj['id']}").json() == {"deleted": True}
+    assert client.delete(f"/api/projects/{proj['id']}").status_code == 404
+    assert client.get("/api/projects").json() == []
 
 
 def test_ai_assist_rejects_caller_supplied_base_url(tmp_path: Path, monkeypatch) -> None:

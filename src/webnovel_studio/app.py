@@ -98,7 +98,9 @@ def _attachment(filename_stem: str, ext: str) -> dict[str, str]:
     safe_stem = "".join(c for c in filename_stem if c not in '\\/:*?"<>|\r\n').strip() or "project"
     utf8_name = quote(f"{safe_stem[:80]}.{ext}")
     return {
-        "Content-Disposition": f'attachment; filename="project.{ext}"; filename*=UTF-8\'\'{utf8_name}'
+        "Content-Disposition": (
+            f'attachment; filename="project.{ext}"; filename*=UTF-8\'\'{utf8_name}'
+        )
     }
 
 
@@ -212,7 +214,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/projects/{project_id}/search")
-    def search_episodes(project_id: int, q: str = Query(..., min_length=1, max_length=100)) -> list[dict]:
+    def search_episodes(
+        project_id: int,
+        q: Annotated[str, Query(min_length=1, max_length=100)],
+    ) -> list[dict]:
         _project_or_404(project_id)
         return db.search_episodes(project_id, q)
 
@@ -276,8 +281,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/export")
     def export_project(
         project_id: int,
-        fmt: Literal["txt", "md", "json", "epub"] = Query(default="txt"),
-        author: str = Query(default="WebNovel Studio Author", max_length=60),
+        fmt: Annotated[Literal["txt", "md", "json", "epub"], Query()] = "txt",
+        author: Annotated[str, Query(max_length=60)] = "WebNovel Studio Author",
     ) -> Response:
         project = db.get_project(project_id)
         if not project:

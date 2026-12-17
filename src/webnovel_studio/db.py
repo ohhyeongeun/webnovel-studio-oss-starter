@@ -9,9 +9,50 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+MAX_EPISODE_CONTENT_CHARS = 200_000
+MAX_IMPORT_EPISODES = 2_000
+MAX_IMPORT_LORE = 2_000
+VALID_EPISODE_STATUSES = {"draft", "revised", "published"}
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _require_str(value: Any, field_name: str, default: str = "") -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} 필드는 문자열이어야 합니다.")
+    return value
+
+
+def _parse_episode_number(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("회차 번호는 1 이상의 정수여야 합니다.")
+    if isinstance(raw, int):
+        if raw >= 1:
+            return raw
+        raise ValueError("회차 번호는 1 이상의 정수여야 합니다.")
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        num = int(raw)
+        if num >= 1:
+            return num
+    raise ValueError("회차 번호는 1 이상의 정수여야 합니다.")
+
+
+def _parse_target_chars(raw: Any) -> int:
+    if raw is None or raw == "":
+        return 5500
+    if isinstance(raw, bool):
+        raise ValueError("목표 글자 수는 정수여야 합니다.")
+    if isinstance(raw, int):
+        return min(30000, max(500, raw))
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        return min(30000, max(500, int(raw)))
+    raise ValueError("목표 글자 수는 정수여야 합니다.")
 
 
 class NovelDB:
@@ -81,7 +122,9 @@ class NovelDB:
     # --- Projects ---
     def list_projects(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC, id DESC").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM projects ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def get_project(self, project_id: int) -> dict[str, Any] | None:
@@ -119,7 +162,9 @@ class NovelDB:
             "title": title.strip() if title is not None else existing["title"],
             "genre": genre.strip() if genre is not None else existing["genre"],
             "synopsis": synopsis.strip() if synopsis is not None else existing["synopsis"],
-            "target_chars": int(target_chars) if target_chars is not None else existing["target_chars"],
+            "target_chars": (
+                int(target_chars) if target_chars is not None else existing["target_chars"]
+            ),
         }
         with self._connect() as conn:
             conn.execute(
@@ -169,7 +214,8 @@ class NovelDB:
                 number = int(row["max_num"]) + 1
             cur = conn.execute(
                 """
-                INSERT INTO episodes (project_id, number, title, summary, content, status, updated_at)
+                INSERT INTO episodes
+                    (project_id, number, title, summary, content, status, updated_at)
                 VALUES (?, ?, ?, ?, ?, 'draft', ?)
                 """,
                 (project_id, int(number), title.strip(), summary.strip(), content, now),
@@ -210,9 +256,19 @@ class NovelDB:
         return self.get_episode(episode_id)
 
     def delete_episode(self, episode_id: int) -> bool:
+        now = _utc_now()
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
-            return cur.rowcount > 0
+            row = conn.execute(
+                "SELECT project_id FROM episodes WHERE id = ?", (episode_id,)
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
+            conn.execute(
+                "UPDATE projects SET updated_at = ? WHERE id = ?",
+                (now, row["project_id"]),
+            )
+            return True
 
     # --- Lorebook ---
     def list_lore(self, project_id: int) -> list[dict[str, Any]]:
@@ -235,12 +291,21 @@ class NovelDB:
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO lore_entries (project_id, category, name, description, tags, updated_at)
+                INSERT INTO lore_entries
+                    (project_id, category, name, description, tags, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (project_id, category.strip(), name.strip(), description.strip(), tags.strip(), now),
+                (
+                    project_id,
+                    category.strip(),
+                    name.strip(),
+                    description.strip(),
+                    tags.strip(),
+                    now,
+                ),
             )
             lore_id = int(cur.lastrowid)
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
             row = conn.execute("SELECT * FROM lore_entries WHERE id = ?", (lore_id,)).fetchone()
             return dict(row)
 
@@ -260,6 +325,7 @@ class NovelDB:
         existing = self.get_lore(lore_id)
         if not existing:
             return None
+        now = _utc_now()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -272,9 +338,13 @@ class NovelDB:
                     name.strip() if name is not None else existing["name"],
                     description.strip() if description is not None else existing["description"],
                     tags.strip() if tags is not None else existing["tags"],
-                    _utc_now(),
+                    now,
                     lore_id,
                 ),
+            )
+            conn.execute(
+                "UPDATE projects SET updated_at = ? WHERE id = ?",
+                (now, existing["project_id"]),
             )
         return self.get_lore(lore_id)
 
@@ -305,44 +375,139 @@ class NovelDB:
         """Restore a project from a JSON backup made by ``export_project_json``.
 
         The backup always becomes a new project, so an import never overwrites existing work.
+        The entire import runs atomically in a single SQLite transaction.
         """
-        if str(payload.get("schema_version", "")).split(".")[0] != "1":
+        if not isinstance(payload, dict):
+            raise ValueError("백업 데이터는 JSON 객체여야 합니다.")
+
+        schema_version = payload.get("schema_version")
+        if not isinstance(schema_version, str) or schema_version.split(".")[0] != "1":
             raise ValueError("지원하지 않는 백업 형식입니다 (schema_version 1.x 필요).")
-        src = payload.get("project") or {}
-        title = str(src.get("title", "")).strip()
+
+        src = payload.get("project")
+        if not isinstance(src, dict):
+            raise ValueError("백업의 project 필드는 객체여야 합니다.")
+
+        title = _require_str(src.get("title"), "project.title").strip()
         if not title:
             raise ValueError("백업에 작품 제목이 없습니다.")
-        project = self.create_project(
-            title=title[:120],
-            genre=str(src.get("genre", "판타지"))[:50],
-            synopsis=str(src.get("synopsis", ""))[:5000],
-            target_chars=min(30000, max(500, int(src.get("target_chars", 5500) or 5500))),
+        genre = (
+            _require_str(src.get("genre"), "project.genre", default="판타지").strip() or "판타지"
         )
-        for ep in payload.get("episodes") or []:
-            created = self.create_episode(
-                project["id"],
-                title=str(ep.get("title", "제목 없음"))[:150] or "제목 없음",
-                number=int(ep["number"]) if str(ep.get("number", "")).isdigit() else None,
-                summary=str(ep.get("summary", ""))[:2000],
-                content=str(ep.get("content", "")),
+        synopsis = _require_str(src.get("synopsis"), "project.synopsis", default="").strip()
+        target_chars = _parse_target_chars(src.get("target_chars"))
+
+        raw_episodes = payload.get("episodes")
+        if raw_episodes is None:
+            raw_episodes = []
+        if not isinstance(raw_episodes, list):
+            raise ValueError("백업의 episodes 필드는 배열이어야 합니다.")
+        if len(raw_episodes) > MAX_IMPORT_EPISODES:
+            raise ValueError(
+                f"가져올 수 있는 최대 회차 수({MAX_IMPORT_EPISODES}개)를 초과했습니다."
             )
-            status = ep.get("status")
-            if status in {"draft", "revised", "published"} and status != "draft":
-                self.update_episode(created["id"], status=status)
-        for item in payload.get("lore_entries") or []:
-            name = str(item.get("name", "")).strip()
+
+        parsed_episodes: list[tuple[int | None, str, str, str, str]] = []
+        for idx, ep in enumerate(raw_episodes):
+            if not isinstance(ep, dict):
+                raise ValueError(f"episodes[{idx}] 항목은 객체여야 합니다.")
+            raw_ep_title = _require_str(
+                ep.get("title"), f"episodes[{idx}].title", default="제목 없음"
+            )
+            ep_title = raw_ep_title.strip()[:150] or "제목 없음"
+            ep_number = _parse_episode_number(ep.get("number"))
+            ep_summary = _require_str(
+                ep.get("summary"), f"episodes[{idx}].summary", default=""
+            ).strip()[:2000]
+            ep_content = _require_str(ep.get("content"), f"episodes[{idx}].content", default="")
+            if len(ep_content) > MAX_EPISODE_CONTENT_CHARS:
+                raise ValueError(
+                    f"episodes[{idx}].content 길이가 최대 허용치"
+                    f"({MAX_EPISODE_CONTENT_CHARS}자)를 초과했습니다."
+                )
+            raw_status = ep.get("status")
+            if raw_status is not None and not isinstance(raw_status, str):
+                raise ValueError(f"episodes[{idx}].status 필드는 문자열이어야 합니다.")
+            ep_status = raw_status if raw_status in VALID_EPISODE_STATUSES else "draft"
+            parsed_episodes.append((ep_number, ep_title, ep_summary, ep_content, ep_status))
+
+        raw_lore = payload.get("lore_entries")
+        if raw_lore is None:
+            raw_lore = []
+        if not isinstance(raw_lore, list):
+            raise ValueError("백업의 lore_entries 필드는 배열이어야 합니다.")
+        if len(raw_lore) > MAX_IMPORT_LORE:
+            raise ValueError(f"가져올 수 있는 최대 설정 수({MAX_IMPORT_LORE}개)를 초과했습니다.")
+
+        parsed_lore: list[tuple[str, str, str, str]] = []
+        for idx, item in enumerate(raw_lore):
+            if not isinstance(item, dict):
+                raise ValueError(f"lore_entries[{idx}] 항목은 객체여야 합니다.")
+            name = _require_str(item.get("name"), f"lore_entries[{idx}].name", default="").strip()
+            category = (
+                _require_str(
+                    item.get("category"), f"lore_entries[{idx}].category", default="인물"
+                ).strip()[:30]
+                or "인물"
+            )
+            description = _require_str(
+                item.get("description"), f"lore_entries[{idx}].description", default=""
+            ).strip()[:4000]
+            tags = _require_str(
+                item.get("tags"), f"lore_entries[{idx}].tags", default=""
+            ).strip()[:200]
             if not name:
                 continue
-            self.create_lore(
-                project["id"],
-                category=str(item.get("category", "인물"))[:30],
-                name=name[:80],
-                description=str(item.get("description", ""))[:4000],
-                tags=str(item.get("tags", ""))[:200],
+            parsed_lore.append((category, name[:80], description, tags))
+
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO projects (title, genre, synopsis, target_chars, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (title[:120], genre[:50], synopsis[:5000], target_chars, now, now),
             )
-        return self.get_project(project["id"])  # type: ignore[return-value]
+            project_id = int(cur.lastrowid)
+
+            max_number = 0
+            for ep_number, ep_title, ep_summary, ep_content, ep_status in parsed_episodes:
+                assigned_number = max_number + 1 if ep_number is None else ep_number
+                max_number = max(max_number, assigned_number)
+                conn.execute(
+                    """
+                    INSERT INTO episodes
+                        (project_id, number, title, summary, content, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (project_id, assigned_number, ep_title, ep_summary, ep_content, ep_status, now),
+                )
+
+            for category, name, description, tags in parsed_lore:
+                conn.execute(
+                    """
+                    INSERT INTO lore_entries
+                        (project_id, category, name, description, tags, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (project_id, category, name, description, tags, now),
+                )
+
+            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            return dict(row)
 
     def delete_lore(self, lore_id: int) -> bool:
+        now = _utc_now()
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM lore_entries WHERE id = ?", (lore_id,))
-            return cur.rowcount > 0
+            row = conn.execute(
+                "SELECT project_id FROM lore_entries WHERE id = ?", (lore_id,)
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM lore_entries WHERE id = ?", (lore_id,))
+            conn.execute(
+                "UPDATE projects SET updated_at = ? WHERE id = ?",
+                (now, row["project_id"]),
+            )
+            return True
