@@ -1,3 +1,5 @@
+[한국어](README.md) | [English](README.en.md)
+
 # WebNovel Studio
 
 한국 웹소설 집필 환경에 맞춘 **오픈소스 AI 보조 웹소설 집필 스튜디오**입니다.
