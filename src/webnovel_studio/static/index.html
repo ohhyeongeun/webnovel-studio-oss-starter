@@ -614,13 +614,20 @@
     function saveAISettings() {
       localStorage.setItem("wn_ai_provider", document.getElementById("aiProvider").value);
       localStorage.setItem("wn_ai_model", document.getElementById("aiModel").value);
-      localStorage.setItem("wn_ai_key", document.getElementById("aiKey").value);
+      const apiKey = document.getElementById("aiKey").value;
+      if (apiKey) {
+        sessionStorage.setItem("wn_ai_key", apiKey);
+      } else {
+        sessionStorage.removeItem("wn_ai_key");
+      }
+      localStorage.removeItem("wn_ai_key");
     }
 
     function loadAISettings() {
       document.getElementById("aiProvider").value = localStorage.getItem("wn_ai_provider") || "ollama";
       document.getElementById("aiModel").value = localStorage.getItem("wn_ai_model") || "";
-      document.getElementById("aiKey").value = localStorage.getItem("wn_ai_key") || "";
+      localStorage.removeItem("wn_ai_key");
+      document.getElementById("aiKey").value = sessionStorage.getItem("wn_ai_key") || "";
     }
 
     async function runAI() {

@@ -61,6 +61,7 @@ class NovelDB:
     def __init__(self, db_path: str | Path = "data/webnovel.db") -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._fts5_enabled = False
         self._init_schema()
 
     @contextmanager
@@ -80,6 +81,8 @@ class NovelDB:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS projects (
@@ -118,6 +121,37 @@ class NovelDB:
                 );
                 """
             )
+            try:
+                conn.executescript(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+                        title,
+                        summary,
+                        content,
+                        content='episodes',
+                        content_rowid='id',
+                        tokenize='trigram'
+                    );
+                    CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes BEGIN
+                        INSERT INTO episodes_fts(rowid, title, summary, content)
+                        VALUES (new.id, new.title, new.summary, new.content);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS episodes_ad AFTER DELETE ON episodes BEGIN
+                        INSERT INTO episodes_fts(episodes_fts, rowid, title, summary, content)
+                        VALUES ('delete', old.id, old.title, old.summary, old.content);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS episodes_au AFTER UPDATE ON episodes BEGIN
+                        INSERT INTO episodes_fts(episodes_fts, rowid, title, summary, content)
+                        VALUES ('delete', old.id, old.title, old.summary, old.content);
+                        INSERT INTO episodes_fts(rowid, title, summary, content)
+                        VALUES (new.id, new.title, new.summary, new.content);
+                    END;
+                    INSERT INTO episodes_fts(episodes_fts) VALUES ('rebuild');
+                    """
+                )
+                self._fts5_enabled = True
+            except sqlite3.OperationalError:
+                self._fts5_enabled = False
 
     # --- Projects ---
     def list_projects(self) -> list[dict[str, Any]]:
@@ -356,6 +390,26 @@ class NovelDB:
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
         with self._connect() as conn:
+            if self._fts5_enabled and len(needle) >= 3:
+                fts_query = '"' + needle.replace('"', '""') + '"'
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT e.id, e.project_id, e.number, e.title, e.summary,
+                               e.status, e.updated_at,
+                               instr(lower(e.content), lower(?)) AS hit_pos
+                        FROM episodes_fts f
+                        JOIN episodes e ON e.id = f.rowid
+                        WHERE e.project_id = ?
+                          AND episodes_fts MATCH ?
+                        ORDER BY e.number ASC, e.id ASC
+                        LIMIT ?
+                        """,
+                        (needle, project_id, fts_query, int(limit)),
+                    ).fetchall()
+                    return [dict(r) for r in rows]
+                except sqlite3.OperationalError:
+                    pass
             rows = conn.execute(
                 """
                 SELECT id, project_id, number, title, summary, status, updated_at,
