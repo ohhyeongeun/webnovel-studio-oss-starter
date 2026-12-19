@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,6 +27,7 @@ from .llm import LLMError, generate_text, render_prompt
 from .text_utils import analyze_manuscript
 
 http_basic = HTTPBasic(realm="WebNovel Studio")
+MAX_IMPORT_BODY_BYTES = 20 * 1024 * 1024  # 20 MiB
 
 
 class ProjectCreate(BaseModel):
@@ -119,6 +121,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     db = NovelDB(resolved_db)
     static_index = Path(__file__).resolve().parent / "static" / "index.html"
+    cached_index_html = static_index.read_text(encoding="utf-8")
 
     def require_auth(
         credentials: Annotated[HTTPBasicCredentials, Depends(http_basic)],
@@ -145,6 +148,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     app.state.generated_auth_password = auth_password if generated_auth_password else None
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
 
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        )
+        return response
+
     def _project_or_404(project_id: int) -> dict[str, Any]:
         project = db.get_project(project_id)
         if not project:
@@ -153,7 +170,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def serve_ui() -> str:
-        return static_index.read_text(encoding="utf-8")
+        return cached_index_html
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -182,7 +199,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return updated
 
     @app.post("/api/import", status_code=201)
-    def import_backup(payload: dict[str, Any]) -> dict:
+    async def import_backup(request: Request) -> dict:
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > MAX_IMPORT_BODY_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="백업 파일 크기가 최대 허용 용량(20 MiB)을 초과했습니다.",
+                    )
+            except ValueError:
+                raise HTTPException(
+                    status_code=400, detail="잘못된 Content-Length 헤더입니다."
+                ) from None
+        raw = await request.body()
+        if len(raw) > MAX_IMPORT_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="백업 파일 크기가 최대 허용 용량(20 MiB)을 초과했습니다.",
+            )
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="올바른 JSON 형식이 아닙니다.") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="백업 데이터는 JSON 객체여야 합니다.")
         try:
             return db.import_project(payload)
         except (ValueError, TypeError) as exc:

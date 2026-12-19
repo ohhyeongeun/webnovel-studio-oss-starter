@@ -286,3 +286,29 @@ def test_connections_are_closed(tmp_path: Path) -> None:
     for i in range(200):
         db.create_project(f"작품 {i}")
     assert len(db.list_projects()) == 200
+
+
+def test_security_headers_are_set_on_ui_and_api(tmp_path, monkeypatch):
+    monkeypatch.setenv("WEBNOVEL_AUTH_PASSWORD", "test-password-123456")
+    client = TestClient(create_app(tmp_path / "headers.db"))
+    resp = client.get("/api/health", auth=("admin", "test-password-123456"))
+    assert resp.status_code == 200
+    assert resp.headers.get("x-content-type-options") == "nosniff"
+    assert resp.headers.get("x-frame-options") == "DENY"
+    assert resp.headers.get("referrer-policy") == "no-referrer"
+    assert "default-src 'self'" in resp.headers.get("content-security-policy", "")
+
+
+def test_import_rejects_oversized_content_length(tmp_path, monkeypatch):
+    monkeypatch.setenv("WEBNOVEL_AUTH_PASSWORD", "test-password-123456")
+    client = TestClient(create_app(tmp_path / "oversized.db"))
+    resp = client.post(
+        "/api/import",
+        content=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Length": str(25 * 1024 * 1024),
+        },
+        auth=("admin", "test-password-123456"),
+    )
+    assert resp.status_code == 413
